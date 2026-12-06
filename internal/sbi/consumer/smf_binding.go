@@ -76,6 +76,7 @@ func (smfBindingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if headers == nil || headers.requestSetID == "" {
 		resp, err := openapi.CallAPI(cfg, req)
 		if headers != nil && resp != nil {
+			// TS 29.500 5.2.3.2.6 and 6.12.2: read the binding from the producer response.
 			headers.responseSetID = parseSmfSetBinding(resp.Header.Values(smfBindingHeader))
 		}
 		return resp, err
@@ -84,6 +85,7 @@ func (smfBindingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	var gotConn atomic.Bool
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) }}
 	req = req.Clone(httptrace.WithClientTrace(req.Context(), trace))
+	// TS 29.500 5.2.3.2.5 and 6.12.2: carry the saved binding in subsequent requests.
 	req.Header.Set(smfRoutingBindingHeader, "bl=nf-set; nfset="+headers.requestSetID)
 	// Keep 3xx responses from silently forwarding the request to an unchecked destination.
 	resp, err := openapi.CallAPI(boundSmfHTTPConfig{cfg}, req)
@@ -120,6 +122,8 @@ func sendToBoundSmf[T any](s *nsmfService, sm *amf_context.SmContext, ref string
 	if setupErr != nil {
 		return result, requestErr, setupErr
 	}
+	// TS 23.501 5.21.3.3: in direct communication, the consumer can reselect
+	// a producer in the same set. Here a failed dial gates the retry.
 	if route.SetID != "" && headers.dialFailed {
 		backup, err := s.discoverBoundSmf(sm, route)
 		if err != nil {
@@ -143,6 +147,7 @@ func (s *nsmfService) discoverBoundSmf(sm *amf_context.SmContext, route amf_cont
 	if nrfURI == "" {
 		nrfURI = amf_context.GetSelf().NrfUri
 	}
+	// TS 29.510 6.2.3.2.3.1: target-nf-set-id constrains discovery to the bound set.
 	param := Nnrf_NFDiscovery.SearchNFInstancesRequest{
 		ServiceNames:  []models.Nrf_NFMgmt_ServiceName{pduSessionService},
 		TargetNfSetId: &route.SetID,
@@ -161,6 +166,8 @@ func (s *nsmfService) discoverBoundSmf(sm *amf_context.SmContext, route amf_cont
 	if result == nil {
 		return amf_context.SmfRoute{}, fmt.Errorf("empty NRF response for SMF set %s", route.SetID)
 	}
+	// TS 29.500 6.12.2: selection stays within the binding. Check membership
+	// locally because the deployed NRF may return profiles from outside the set.
 	var candidates []models.Nrf_NFDisc_NFProfile
 	for _, profile := range result.NfInstances {
 		if profile.NfInstanceId == "" || profile.NfInstanceId == route.ID ||
