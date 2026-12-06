@@ -1,7 +1,9 @@
 package consumer
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -53,6 +55,7 @@ func (s *nsmfService) getPDUSessionClient(uri string) *Nsmf_PDUSession.APIClient
 	configuration := Nsmf_PDUSession.NewConfiguration()
 	configuration.SetBasePath(uri)
 	configuration.SetMetrics(sbi_metrics.SbiMetricHook)
+	configuration.SetHTTPClient(&http.Client{Transport: smfBindingTransport{}, CheckRedirect: openapi.RejectRedirects})
 	client = Nsmf_PDUSession.NewAPIClient(configuration)
 
 	s.PDUSessionMu.RUnlock()
@@ -144,6 +147,7 @@ func (s *nsmfService) SelectSmf(
 	}
 	smContext.SetSmfID(smfID)
 	smContext.SetSmfUri(smfUri)
+	smContext.SetSmfDiscoveryURI(nrfUri)
 	return smContext, 0, nil
 }
 
@@ -171,6 +175,8 @@ func (s *nsmfService) SendCreateSmContextRequest(ue *amf_context.AmfUe, smContex
 	if err != nil {
 		return "", nil, nil, err
 	}
+	headers := &smfBindingHeaders{}
+	ctx = context.WithValue(ctx, smfBindingKey{}, headers)
 	postSmContextReponse, localErr := client.SMContextsCollectionApi.
 		PostSmContexts(ctx, &postSmContextsRequest)
 	if localErr == nil {
@@ -196,6 +202,7 @@ func (s *nsmfService) SendCreateSmContextRequest(ue *amf_context.AmfUe, smContex
 		}
 
 		smContextRef = "urn:uuid:" + contextID
+		smContext.SetSmfSetID(headers.responseSetID)
 	} else {
 		errorResponse, problemDetail, err1 = createSmContextErrorAnswer(localErr)
 	}
@@ -507,11 +514,6 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 	response *models.UpdateSmContextResponse200, errorResponse *models.UpdateSmContextResponse400,
 	problemDetail *models.ProblemDetails, err1 error,
 ) {
-	client := s.getPDUSessionClient(smContext.SmfUri())
-	if client == nil {
-		return nil, nil, nil, openapi.ReportError("smf not found")
-	}
-
 	smCtxRef := smContext.SmContextRef()
 	updateSmContextRequest := Nsmf_PDUSession.UpdateSmContextRequest{
 		SmContextRef: &smCtxRef,
@@ -522,13 +524,13 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 		},
 	}
 
-	ctx, _, err := amf_context.GetSelf().GetTokenCtxForNFInstance(
-		models.Nrf_NFMgmt_ServiceName_NSMF_PDUSESSION, models.Nrf_NFMgmt_NFType_SMF, smContext.SmfID())
-	if err != nil {
-		return nil, nil, nil, err
+	updateSmContextReponse, localErr, setupErr := sendToBoundSmf(s, smContext, smCtxRef,
+		func(ctx context.Context, client *Nsmf_PDUSession.APIClient) (*Nsmf_PDUSession.UpdateSmContextResponse, error) {
+			return client.IndividualSMContextApi.UpdateSmContext(ctx, &updateSmContextRequest)
+		})
+	if setupErr != nil {
+		return nil, nil, nil, setupErr
 	}
-	updateSmContextReponse, localErr := client.IndividualSMContextApi.
-		UpdateSmContext(ctx, &updateSmContextRequest)
 	if localErr == nil {
 		response = updateSmContextReponse.UpdateSmContextResponse200
 	} else {
@@ -585,11 +587,6 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 	cause *amf_context.CauseAll, n2SmInfoType models.Smf_PDUSess_N2SmInfoType,
 	n2Info []byte,
 ) (detail *models.ProblemDetails, err error) {
-	client := s.getPDUSessionClient(smContext.SmfUri())
-	if client == nil {
-		return nil, openapi.ReportError("smf not found")
-	}
-
 	releaseData := s.buildReleaseSmContextRequest(ue, cause, n2SmInfoType, n2Info)
 
 	smCtxRef := smContext.SmContextRef()
@@ -601,13 +598,13 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 		},
 	}
 
-	ctx, _, err := amf_context.GetSelf().GetTokenCtxForNFInstance(
-		models.Nrf_NFMgmt_ServiceName_NSMF_PDUSESSION, models.Nrf_NFMgmt_NFType_SMF, smContext.SmfID())
-	if err != nil {
-		return nil, err
+	_, localErr, setupErr := sendToBoundSmf(s, smContext, smCtxRef,
+		func(ctx context.Context, client *Nsmf_PDUSession.APIClient) (*Nsmf_PDUSession.ReleaseSmContextResponse, error) {
+			return client.IndividualSMContextApi.ReleaseSmContext(ctx, &releaseSmContextRequest)
+		})
+	if setupErr != nil {
+		return nil, setupErr
 	}
-	_, localErr := client.IndividualSMContextApi.ReleaseSmContext(
-		ctx, &releaseSmContextRequest)
 
 	if localErr == nil {
 		ue.DeleteSmContext(smContext.PduSessionID(), smContext.AccessType())

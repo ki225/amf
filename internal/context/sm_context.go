@@ -29,10 +29,12 @@ type SmContext struct {
 	plmnID       models.PlmnId
 
 	// SMF information
-	smfID  string
-	smfUri string
-	hSmfID string
-	vSmfID string
+	smfID     string
+	smfUri    string
+	smfNrfURI string
+	smfSetID  string
+	hSmfID    string
+	vSmfID    string
 
 	// for duplicate pdu session id handling
 	ulNASTransport *message.ULNASTransport
@@ -192,6 +194,42 @@ func (c *SmContext) SetSmfUri(smfUri string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.smfUri = smfUri
+}
+
+// SmfRoute is the destination and set binding for an existing SM context.
+type SmfRoute struct {
+	ID     string
+	URI    string
+	NrfURI string
+	SetID  string
+}
+
+func (c *SmContext) SmfRoute() SmfRoute {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return SmfRoute{ID: c.smfID, URI: c.smfUri, NrfURI: c.smfNrfURI, SetID: c.smfSetID}
+}
+
+func (c *SmContext) SetSmfDiscoveryURI(uri string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.smfNrfURI = uri
+}
+
+func (c *SmContext) SetSmfSetID(setID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.smfSetID = setID
+}
+
+// ReselectSmf records a successful replacement if the destination and resource are still current.
+func (c *SmContext) ReselectSmf(previous, next SmfRoute, ref string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.smfID == previous.ID && c.smfUri == previous.URI &&
+		c.smfSetID == previous.SetID && c.smContextRef == ref {
+		c.smfID, c.smfUri = next.ID, next.URI
+	}
 }
 
 func (c *SmContext) HSmfID() string {
