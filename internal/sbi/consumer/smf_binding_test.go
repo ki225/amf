@@ -2,14 +2,19 @@ package consumer
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	amf_context "github.com/free5gc/amf/internal/context"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
+	Nsmf_PDUSession "github.com/free5gc/openapi/smf/PDUSess"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,6 +62,10 @@ func TestRouteExistingSmContextBySmfSet(t *testing.T) {
 				requests <- observation{dest, r.Method, r.URL.Path, r.Header.Get(smfRoutingBindingHeader)}
 			}
 			a := startSmfRoutingServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
 				record("A", r)
 				if r.URL.Path == testSmfPath {
 					w.Header().Set("Location", "http://"+r.Host+testSmfPath+"/"+testSmfRefID)
@@ -141,7 +150,22 @@ func TestRouteExistingSmContextBySmfSet(t *testing.T) {
 			t.Logf("HTTP A 201 binding=%q location=%s/%s", testSmfBinding, testSmfPath, testSmfRefID)
 
 			if tc.primaryStatus == 0 {
+				a.CloseClientConnections()
 				a.Close()
+				// Let the HTTP/2 pool observe the shutdown before sending the
+				// mutating request. The lost-response case below covers in-flight failures.
+				require.Eventually(t, func() bool {
+					probe, requestErr := http.NewRequestWithContext(t.Context(), http.MethodHead, a.URL, nil)
+					if requestErr != nil {
+						return false
+					}
+					response, requestErr := openapi.CallAPI(Nsmf_PDUSession.NewConfiguration(), probe)
+					if response != nil {
+						_ = response.Body.Close()
+					}
+					var opError *net.OpError
+					return errors.As(requestErr, &opError) && opError.Op == "dial"
+				}, time.Second, 10*time.Millisecond)
 			}
 			_, updateError, problem, err := consumer.SendUpdateSmContextRequest(
 				sm, &models.Smf_PDUSess_SmContextUpdateData{}, nil, nil)
